@@ -43,3 +43,14 @@ variants:
   # --- direction 2 pilot: latency-aligned repetition targets (aved/alignment.py) ---
   red_aligned:      {n2n: true, critic: true, kd_naive: false, target: group_loo_aligned, align_max_shift: 3,
                      align_iters: 3, teacher: {k_set: [1], val_k: 1}}   # = red_selfteacher with aligned targets
+  # --- round 11 (within-subject Chapter 1 upgrades: temporal-preserving pool2=2, IVRM, CVCD5) ---
+  red_tp:            {n2n: true,  critic: true,  kd_naive: false, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  red_ivrm_tp:       {n2n: true,  critic: true,  kd_naive: false, target: group_loo, ivrm: true,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  eegnet_cvcd5_tp:   {n2n: false, critic: false, kd_naive: false, target: group_loo, cvcd: true,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  red_cvcd5_tp:      {n2n: true,  critic: true,  kd_naive: false, target: group_loo, cvcd: true,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  red_ivrm_cvcd5_tp: {n2n: true,  critic: true,  kd_naive: false, target: group_loo, cvcd: true, ivrm: true,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}

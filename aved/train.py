@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import os
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -67,9 +69,16 @@ def train_eegnet(fold: Fold, ds: Dataset, model_cfg: dict, train_cfg: dict, devi
     t0 = time.perf_counter()
     for epoch in range(1, train_cfg["max_epochs"] + 1):
         model.train()
+        pace_path = os.environ.get("AVED_PACE_FILE")
+        pace_ms = 0.0
+        if pace_path:
+            try:
+                pace_ms = float(Path(pace_path).read_text().strip())
+            except Exception:
+                pace_ms = 0.0
         perm = torch.randperm(len(ytr), generator=gen).to(device)
         total = 0.0
-        for i in range(0, len(perm), bs):
+        for step_i, i in enumerate(range(0, len(perm), bs)):
             idx = perm[i:i + bs]
             if len(idx) < 2:          # BatchNorm needs > 1 sample
                 continue
@@ -79,6 +88,8 @@ def train_eegnet(fold: Fold, ds: Dataset, model_cfg: dict, train_cfg: dict, devi
             opt.step()
             model.apply_max_norm()
             total += loss.item() * len(idx)
+            if pace_ms > 0.0 and step_i % 2 == 0:
+                time.sleep(pace_ms / 1000.0)
         val_loss, val_acc, _ = _evaluate(model, Xva, yva, loss_fn, bs * 8)
         history.append({"epoch": epoch, "train_loss": total / len(ytr), "val_loss": val_loss, "val_acc": val_acc})
         if val_loss < best["val_loss"]:

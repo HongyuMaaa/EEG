@@ -225,7 +225,7 @@ def test_init_state_is_epoch_zero_candidate():
     rng = np.random.default_rng(0)
     n = 6 * 40
     sess = np.repeat(SESSIONS, 40)
-    y = np.tile(np.repeat([0, 1], 20), 6)
+    y = np.tile(np.repeat([0, 1], 20), 6).astype(np.int64)
     group = 100000 + sess * 1000 + np.tile(np.arange(40) // 4, 6)          # groups of 4 same-label repetitions
     ds = Dataset(rng.standard_normal((n, 21, 58)).astype(np.float32), y, np.ones(n, int), sess, np.arange(n),
                  y, y, CH21, 200.0, np.zeros(58), group)
@@ -261,3 +261,52 @@ def test_limit_train_sessions_nested_and_disjoint():
             assert (g.test_session, g.val_session, g.name) == (f.test_session, f.val_session, f.name)
             prev = set(g.train_sessions)
         assert limit_train_sessions(f, 4).train_sessions == f.train_sessions
+
+
+def test_ivrm_preserves_noise_variance_and_excludes_both_inputs_from_target():
+    import math
+    from aved.train_red import GroupBank, sample_ivrm_batch
+    rng = np.random.default_rng(0)
+    # 10 groups of 4 trials + 1 group of 2 trials
+    group = np.concatenate([np.repeat(np.arange(10), 4), np.array([10, 10])])
+    X = torch.as_tensor(rng.standard_normal((len(group), 3, 10)), dtype=torch.float32)
+    bank = GroupBank(group, torch.device("cpu"))
+    b = torch.arange(len(group))
+    x_mix, t_out, valid = sample_ivrm_batch(X, bank, b, torch.Generator().manual_seed(0),
+                                            p_mix=1.0, theta_max=math.pi / 4)
+    assert valid.all()
+    # Group of size 2 falls back to unmixed trial + LOO target
+    assert torch.allclose(x_mix[-2], X[-2]) and torch.allclose(t_out[-2], X[-1])
+    # Mixed trials from size-4 groups have Leave-Two-Out targets independent of x_i:
+    # perturbing X[0] changes x_mix[0] (since cos(theta) > 0) but must NOT change t_out[0]
+    X2 = X.clone()
+    X2[0] += 100.0
+    x_mix2, t_out2, _ = sample_ivrm_batch(X2, bank, b, torch.Generator().manual_seed(0),
+                                          p_mix=1.0, theta_max=math.pi / 4)
+    assert not torch.allclose(x_mix2[0], x_mix[0])
+    assert torch.allclose(t_out2[0], t_out[0], atol=1e-5)
+
+
+def test_train_red_cvcd_runs_single_eegnet_without_test_leakage():
+    import tempfile
+    from aved.data import Fold
+    from aved.train_red import train_red_cvcd
+    rng = np.random.default_rng(0)
+    n = 6 * 36
+    sess = np.repeat(SESSIONS, 36)
+    y = np.tile(np.repeat([0, 1], 18), 6).astype(np.int64)
+    group = 100000 + sess * 1000 + np.tile(np.repeat(np.arange(6), 6), 6)
+    ds = Dataset(rng.standard_normal((n, 21, 58)).astype(np.float32), y, np.ones(n, int), sess, np.arange(n),
+                 y, y, CH21, 200.0, np.zeros(58), group)
+    fold = Fold("within", "sub01_test1", (1,), 1, (1,), 2, (1,), (3, 4, 5, 6))
+    cfg = {
+        "model": {"F1": 8, "D": 2, "pool2": 2},
+        "training": {"dropout": 0.5, "batch_size": 32, "lr": 1e-3, "max_epochs": 2, "patience": 5},
+        "loss": {"lambda_n2n": 1.0, "beta_lateral": 1.0, "lambda_critic": 0.5, "lambda_kd": 1.0, "tau": 2.0},
+    }
+    variant = {"n2n": True, "critic": True, "kd_naive": False, "target": "group_loo", "cvcd": True, "ivrm": True}
+    with tempfile.TemporaryDirectory() as d:
+        out = train_red_cvcd(fold, ds, cfg, variant, torch.device("cpu"), 0, Path(d) / "t.pt", log=lambda *a: None)
+    assert out["test_mask"].sum() == 36
+    assert out["score"].shape == (36,) and "ens_test_acc" in out["info"]
+    assert out["checkpoint"]["model_cfg"]["pool2"] == 2

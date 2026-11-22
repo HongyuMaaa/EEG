@@ -24,6 +24,7 @@ EEGNet on single trials plus random k-trial averages (cross-entropy only, no tea
 from __future__ import annotations
 
 import copy
+import math
 import os
 import time
 from pathlib import Path
@@ -33,7 +34,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .data import Dataset, Fold
+from .data import Dataset, Fold, SESSIONS
 from .models.eegnet import EEGNet
 from .models.red import REDStudent
 from .train import channel_stats, set_seed
@@ -89,6 +90,60 @@ def fixed_averages(X: torch.Tensor, y: torch.Tensor, bank: GroupBank, k: int, se
     gen = torch.Generator().manual_seed(seed)
     outs = [bank.sample_averages(X, y, [k], gen) for _ in range(draws)]
     return torch.cat([o[0] for o in outs]), torch.cat([o[1] for o in outs])
+
+
+def sample_ivrm_batch(Xtr: torch.Tensor, bank: GroupBank, b: torch.Tensor, gen: torch.Generator,
+                      p_mix: float = 0.5, theta_max: float = math.pi / 4) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Iso-Variance Repetition Mixing (IVRM) for batch indices ``b``.
+
+    For each trial i in b (with probability ``p_mix`` and group size >= 3):
+      - pick a random sibling j != i from the same repetition group G;
+      - draw angle theta ~ Uniform(0, theta_max);
+      - form x_mix = cos(theta)*x_i + sin(theta)*x_j (noise covariance invariant: cos^2 + sin^2 = 1);
+      - compute Leave-Two-Out target a_lto = (sum_G - x_i - x_j) / (|G| - 2), strictly independent of x_i and x_j.
+    Unmixed trials (or groups of size 2) fall back to x_i and the standard Leave-One-Out target.
+    """
+    dev = Xtr.device
+    g = bank.trial_group[b]
+    counts = bank.counts[g]
+    members = bank.members[g]
+    B, M = members.shape
+
+    valid_m = members >= 0
+    Xm = Xtr[members.clamp(min=0)]
+    g_sum = (Xm * valid_m[:, :, None, None]).sum(dim=1)
+
+    xi = Xtr[b]
+    loo = (g_sum - xi) / (counts - 1).clamp(min=1)[:, None, None]
+    valid_target = counts >= 2
+
+    is_self = members == b[:, None]
+    cand_mask = valid_m & (~is_self)
+    rand_keys = torch.rand(B, M, generator=gen).to(dev).masked_fill(~cand_mask, -1.0)
+    j_pos = rand_keys.argmax(dim=1)
+    j_idx = members[torch.arange(B, device=dev), j_pos].clamp(min=0)
+    xj = Xtr[j_idx]
+
+    do_mix = (torch.rand(B, generator=gen).to(dev) < p_mix) & (counts >= 3)
+    theta = torch.rand(B, generator=gen).to(dev) * theta_max
+    c = torch.cos(theta)[:, None, None]
+    s = torch.sin(theta)[:, None, None]
+    x_mixed = c * xi + s * xj
+    lto = (g_sum - xi - xj) / (counts - 2).clamp(min=1)[:, None, None]
+
+    x_out = torch.where(do_mix[:, None, None], x_mixed, xi)
+    t_out = torch.where(do_mix[:, None, None], lto, loo)
+    return x_out, t_out, valid_target
+
+
+def _read_pace_ms() -> float:
+    path = os.environ.get("AVED_PACE_FILE")
+    if not path:
+        return 0.0
+    try:
+        return float(Path(path).read_text().strip())
+    except Exception:
+        return 0.0
 
 
 # ----------------------------------------------------------------------------------------------
@@ -233,10 +288,14 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
         val_loss, val_acc = _eval(student.eegnet, X[iva], y[iva])
         tinfo = {**tinfo, "init_val_acc": val_acc, "init_test_acc": _eval(student.eegnet, X[ite], y[ite])[1]}
         best = {"val_loss": val_loss, "epoch": 0, "state": copy.deepcopy(student.state_dict())}
+    use_ivrm = bool(variant.get("ivrm", False))
+    ivrm_p = float(variant.get("ivrm_p", 0.5))
+    ivrm_theta_max = float(variant.get("ivrm_theta_max", math.pi / 4))
     history = []
     t0 = time.perf_counter()
     for epoch in range(1, train_cfg["max_epochs"] + 1):
         student.train()
+        pace_ms = _read_pace_ms()
         Xep, yep = Xtr, ytr
         if avg_aug:     # single trials + one fresh set of random k-trial averages per epoch (about 50/50)
             Xa, ya = zip(*[bank.sample_averages(Xtr, ytr, variant["avg_aug_k"], gen)
@@ -244,17 +303,20 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
             Xep, yep = torch.cat([Xtr, *Xa]), torch.cat([ytr, *ya])
         perm = torch.randperm(len(yep), generator=gen).to(device)
         sums = {"ce": 0.0, "n2n": 0.0, "critic": 0.0, "kd": 0.0}
-        for i in range(0, len(perm), bs):
+        for step_i, i in enumerate(range(0, len(perm), bs)):
             b = perm[i:i + bs]
             if len(b) < 2:
                 continue
-            logits, recon = student(Xep[b])
+            if use_ivrm:
+                xb, tb, vb = sample_ivrm_batch(Xtr, bank, b, gen, p_mix=ivrm_p, theta_max=ivrm_theta_max)
+            else:
+                xb, tb, vb = Xep[b], target[b], valid[b]
+            logits, recon = student(xb)
             loss = F.cross_entropy(logits, yep[b])
             sums["ce"] += loss.item() * len(b)
             if variant["n2n"]:
-                v = valid[b]
-                if v.any():
-                    r, t = recon[v], target[b][v]
+                if vb.any():
+                    r, t = recon[vb], tb[vb]
                     l_rec = F.mse_loss(r, t) + lam["beta_lateral"] * F.mse_loss(P @ r, P @ t)
                     loss = loss + lam["lambda_n2n"] * l_rec
                     sums["n2n"] += l_rec.item() * len(b)
@@ -264,17 +326,18 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
                 loss = loss + lam["lambda_critic"] * l_crit
                 sums["critic"] += l_crit.item() * len(b)
             if variant["kd_naive"]:
-                v = valid[b]
-                if v.any():
+                if vb.any():
                     with torch.no_grad():
-                        t_logits = teacher(target[b][v])
-                    l_kd = tau ** 2 * _kd(logits[v], t_logits, tau)
+                        t_logits = teacher(tb[vb])
+                    l_kd = tau ** 2 * _kd(logits[vb], t_logits, tau)
                     loss = loss + lam["lambda_kd"] * l_kd
                     sums["kd"] += l_kd.item() * len(b)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
             student.apply_max_norm()
+            if pace_ms > 0.0 and step_i % 2 == 0:
+                time.sleep(pace_ms / 1000.0)
         val_loss, val_acc = _eval(student.eegnet, X[iva], y[iva])
         history.append({"epoch": epoch, **{f"train_{k}": v / len(yep) for k, v in sums.items()},
                         "val_loss": val_loss, "val_acc": val_acc})
@@ -335,3 +398,257 @@ def _reconstruction_quality(student, Xte, group_te, P, device) -> dict:
     r2 = 1 - F.mse_loss(recon, a).item() / a.pow(2).mean().item()
     r2_lat = 1 - F.mse_loss(P @ recon, P @ a).item() / (P @ a).pow(2).mean().item()
     return {"recon_r2_test": round(r2, 4), "recon_r2_lateral_test": round(r2_lat, 4)}
+
+
+# ----------------------------------------------------------------------------------------------
+# Full-calibration Cross-Validated Calibration Distillation (CVCD) into a single EEGNet
+# ----------------------------------------------------------------------------------------------
+
+def _train_internal_eegnet(Xtr, ytr, Xva, yva, model_cfg, train_cfg, device, seed) -> tuple[EEGNet, int]:
+    set_seed(seed)
+    model = EEGNet(Xtr.shape[1], Xtr.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+    opt = torch.optim.Adam(model.parameters(), lr=train_cfg["lr"])
+    gen = torch.Generator().manual_seed(seed)
+    bs = train_cfg["batch_size"]
+    best = {"val_loss": np.inf, "epoch": 1, "state": copy.deepcopy(model.state_dict())}
+    for epoch in range(1, train_cfg["max_epochs"] + 1):
+        model.train()
+        pace_ms = _read_pace_ms()
+        perm = torch.randperm(len(ytr), generator=gen).to(device)
+        for step_i, i in enumerate(range(0, len(perm), bs)):
+            b = perm[i:i + bs]
+            if len(b) < 2:
+                continue
+            opt.zero_grad(set_to_none=True)
+            F.cross_entropy(model(Xtr[b]), ytr[b]).backward()
+            opt.step()
+            model.apply_max_norm()
+            if pace_ms > 0.0 and step_i % 2 == 0:
+                time.sleep(pace_ms / 1000.0)
+        vl, _ = _eval(model, Xva, yva)
+        if vl < best["val_loss"]:
+            best = {"val_loss": vl, "epoch": epoch, "state": copy.deepcopy(model.state_dict())}
+        if epoch - best["epoch"] >= train_cfg["patience"]:
+            break
+    model.load_state_dict(best["state"])
+    model.eval()
+    return model, best["epoch"]
+
+
+def _train_internal_red(Xtr, ytr, grp_tr, Xva, yva, ch_names, model_cfg, train_cfg, lam, device, seed,
+                        teacher: EEGNet, use_ivrm: bool = False, ivrm_p: float = 0.5,
+                        ivrm_theta_max: float = math.pi / 4) -> tuple[EEGNet, int]:
+    for p in teacher.parameters():
+        p.requires_grad_(False)
+    teacher.eval()
+    set_seed(seed)
+    bank = GroupBank(grp_tr, device)
+    target_loo, valid_loo = bank.loo_targets(Xtr)
+    P = lateral_operator(ch_names, device)
+
+    student = REDStudent(Xtr.shape[1], Xtr.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+    opt = torch.optim.Adam(student.parameters(), lr=train_cfg["lr"])
+    gen = torch.Generator().manual_seed(seed)
+    bs, tau = train_cfg["batch_size"], lam["tau"]
+    best = {"val_loss": np.inf, "epoch": 1, "state": copy.deepcopy(student.eegnet.state_dict())}
+    for epoch in range(1, train_cfg["max_epochs"] + 1):
+        student.train()
+        pace_ms = _read_pace_ms()
+        perm = torch.randperm(len(ytr), generator=gen).to(device)
+        for step_i, i in enumerate(range(0, len(perm), bs)):
+            b = perm[i:i + bs]
+            if len(b) < 2:
+                continue
+            if use_ivrm:
+                xb, tb, vb = sample_ivrm_batch(Xtr, bank, b, gen, p_mix=ivrm_p, theta_max=ivrm_theta_max)
+            else:
+                xb, tb, vb = Xtr[b], target_loo[b], valid_loo[b]
+            logits, recon = student(xb)
+            loss = F.cross_entropy(logits, ytr[b])
+            if vb.any():
+                r, t = recon[vb], tb[vb]
+                l_rec = F.mse_loss(r, t) + lam["beta_lateral"] * F.mse_loss(P @ r, P @ t)
+                loss = loss + lam["lambda_n2n"] * l_rec
+            t_logits = teacher(recon)
+            l_crit = F.cross_entropy(t_logits, ytr[b]) + (tau ** 2) * _kd(logits, t_logits.detach(), tau)
+            loss = loss + lam["lambda_critic"] * l_crit
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+            student.apply_max_norm()
+            if pace_ms > 0.0 and step_i % 2 == 0:
+                time.sleep(pace_ms / 1000.0)
+        vl, _ = _eval(student.eegnet, Xva, yva)
+        if vl < best["val_loss"]:
+            best = {"val_loss": vl, "epoch": epoch, "state": copy.deepcopy(student.eegnet.state_dict())}
+        if epoch - best["epoch"] >= train_cfg["patience"]:
+            break
+    out_net = EEGNet(Xtr.shape[1], Xtr.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+    out_net.load_state_dict(best["state"])
+    out_net.eval()
+    return out_net, best["epoch"]
+
+
+def train_red_cvcd(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.device, seed: int,
+                   teacher_cache: Path, log=print) -> dict:
+    """Full-calibration Cross-Validated Calibration Distillation (CVCD) into a single EEGNet.
+
+    Uses all non-test calibration sessions of ``fold.test_subjects[0]`` (strictly zero test-session leakage):
+      1. Internal K-fold cross-validation across the K calibration sessions (K = 5 in standard within-subject
+         leave-one-session-out), early-stopping each internal fold on its held-out calibration session.
+      2. Distilling the K internal models (+ full-calibration Noise2Noise reconstruction & ensemble critic when
+         RED is enabled) into ONE single deployment EEGNet trained on all K calibration sessions.
+    """
+    if fold.protocol != "within":
+        raise ValueError("train_red_cvcd applies to the within protocol only")
+    t0 = time.perf_counter()
+    subj = fold.test_subjects[0]
+    te_sess = fold.test_session
+    cal_sessions = sorted(set(fold.train_sessions) | ({fold.val_session} if fold.val_session is not None else set()))
+    assert te_sess not in cal_sessions
+
+    m_cal = (ds.subject == subj) & np.isin(ds.session, cal_sessions)
+    m_te = (ds.subject == subj) & (ds.session == te_sess)
+
+    mean, std = channel_stats(ds.X[m_cal])
+    X_cal = torch.from_numpy((ds.X[m_cal] - mean[:, None]) / std[:, None]).to(device)
+    y_cal = torch.from_numpy(ds.y[m_cal]).to(device)
+    sess_cal = ds.session[m_cal]
+    grp_cal = ds.group[m_cal]
+    X_te = torch.from_numpy((ds.X[m_te] - mean[:, None]) / std[:, None]).to(device)
+
+    model_cfg, train_cfg, lam = cfg["model"], cfg["training"], cfg["loss"]
+    use_red = bool(variant.get("n2n", False) or variant.get("critic", False))
+    use_ivrm = bool(variant.get("ivrm", False))
+    ivrm_p = float(variant.get("ivrm_p", 0.5))
+    ivrm_theta_max = float(variant.get("ivrm_theta_max", math.pi / 4))
+
+    tcache_dir = teacher_cache.parent / "cvcd_internal"
+    tcache_dir.mkdir(parents=True, exist_ok=True)
+
+    internal_models, best_epochs, oof_accs = [], [], []
+    for j, val_s in enumerate(cal_sessions):
+        iva = np.flatnonzero(sess_cal == val_s)
+        itr = np.flatnonzero(sess_cal != val_s)
+        t_file = tcache_dir / f"{fold.name}_in{val_s}.pt"
+        if t_file.exists():
+            ck = torch.load(t_file, map_location=device, weights_only=False)
+            base_mj = EEGNet(X_cal.shape[1], X_cal.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+            base_mj.load_state_dict(ck["state_dict"])
+            base_mj.eval()
+            base_ep = int(ck["epoch"])
+        else:
+            base_mj, base_ep = _train_internal_eegnet(
+                X_cal[itr], y_cal[itr], X_cal[iva], y_cal[iva], model_cfg, train_cfg, device, seed * 10 + j
+            )
+            tmp = t_file.with_suffix(f".tmp{os.getpid()}")
+            torch.save({"state_dict": base_mj.state_dict(), "epoch": base_ep}, tmp)
+            os.replace(tmp, t_file)
+
+        if not use_red:
+            mj, epj = base_mj, base_ep
+        else:
+            mj, epj = _train_internal_red(
+                X_cal[itr], y_cal[itr], grp_cal[itr], X_cal[iva], y_cal[iva], ds.ch_names,
+                model_cfg, train_cfg, lam, device, seed * 10 + j, teacher=base_mj,
+                use_ivrm=use_ivrm, ivrm_p=ivrm_p, ivrm_theta_max=ivrm_theta_max,
+            )
+        internal_models.append(mj)
+        best_epochs.append(epj)
+        with torch.no_grad():
+            oof_accs.append(float((mj(X_cal[iva]).argmax(1) == y_cal[iva]).float().mean()))
+
+    val_cv_acc = float(np.mean(oof_accs))
+    with torch.no_grad():
+        ens_prob = (sum(torch.softmax(m(X_te), 1)[:, 1] for m in internal_models) / len(internal_models)).cpu().numpy()
+        ens_test_acc = float(((ens_prob > 0.5) == ds.y[m_te]).mean())
+        ens_cal_logits = sum(m(X_cal) for m in internal_models) / len(internal_models)
+
+    target_epochs = max(1, min(train_cfg["max_epochs"], int(round(float(np.median(best_epochs)) * 1.15))))
+    if train_cfg["max_epochs"] >= 30:
+        target_epochs = max(30, target_epochs)
+    set_seed(seed + 777)
+    bs, tau = train_cfg["batch_size"], lam["tau"]
+    gen = torch.Generator().manual_seed(seed + 777)
+    P = lateral_operator(ds.ch_names, device)
+
+    if not use_red:
+        final_net = EEGNet(X_cal.shape[1], X_cal.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+        opt = torch.optim.Adam(final_net.parameters(), lr=train_cfg["lr"])
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=target_epochs, eta_min=train_cfg["lr"] * 0.1)
+        for epoch in range(1, target_epochs + 1):
+            final_net.train()
+            pace_ms = _read_pace_ms()
+            perm = torch.randperm(len(y_cal), generator=gen).to(device)
+            for step_i, i in enumerate(range(0, len(perm), bs)):
+                b = perm[i:i + bs]
+                if len(b) < 2:
+                    continue
+                lo = final_net(X_cal[b])
+                loss = 0.5 * F.cross_entropy(lo, y_cal[b]) + 0.5 * (tau ** 2) * _kd(lo, ens_cal_logits[b], tau)
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                opt.step()
+                final_net.apply_max_norm()
+                if pace_ms > 0.0 and step_i % 2 == 0:
+                    time.sleep(pace_ms / 1000.0)
+            sched.step()
+        deployed = final_net.eval()
+        rec_info = {}
+        ckpt_state = deployed.state_dict()
+        is_student = False
+    else:
+        bank_all = GroupBank(grp_cal, device)
+        target_all, valid_all = bank_all.loo_targets(X_cal)
+        student = REDStudent(X_cal.shape[1], X_cal.shape[2], dropout=train_cfg["dropout"], **model_cfg).to(device)
+        opt = torch.optim.Adam(student.parameters(), lr=train_cfg["lr"])
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=target_epochs, eta_min=train_cfg["lr"] * 0.1)
+        for epoch in range(1, target_epochs + 1):
+            student.train()
+            pace_ms = _read_pace_ms()
+            perm = torch.randperm(len(y_cal), generator=gen).to(device)
+            for step_i, i in enumerate(range(0, len(perm), bs)):
+                b = perm[i:i + bs]
+                if len(b) < 2:
+                    continue
+                if use_ivrm:
+                    xb, tb, vb = sample_ivrm_batch(X_cal, bank_all, b, gen, p_mix=ivrm_p, theta_max=ivrm_theta_max)
+                else:
+                    xb, tb, vb = X_cal[b], target_all[b], valid_all[b]
+                logits, recon = student(xb)
+                loss = 0.5 * F.cross_entropy(logits, y_cal[b]) + 0.5 * (tau ** 2) * _kd(logits, ens_cal_logits[b], tau)
+                if vb.any():
+                    r, t = recon[vb], tb[vb]
+                    l_rec = F.mse_loss(r, t) + lam["beta_lateral"] * F.mse_loss(P @ r, P @ t)
+                    loss = loss + lam["lambda_n2n"] * l_rec
+                t_rec_logits = sum(m(recon) for m in internal_models) / len(internal_models)
+                l_crit = F.cross_entropy(t_rec_logits, y_cal[b]) + (tau ** 2) * _kd(logits, t_rec_logits.detach(), tau)
+                loss = loss + lam["lambda_critic"] * l_crit
+                opt.zero_grad(set_to_none=True)
+                loss.backward()
+                opt.step()
+                student.apply_max_norm()
+                if pace_ms > 0.0 and step_i % 2 == 0:
+                    time.sleep(pace_ms / 1000.0)
+            sched.step()
+        student.eval()
+        deployed = student.eegnet
+        rec_info = _reconstruction_quality(student, X_te, ds.group[m_te], P, device)
+        ckpt_state = student.state_dict()
+        is_student = True
+
+    train_time = time.perf_counter() - t0
+    with torch.no_grad():
+        logits = torch.cat([deployed(X_te[i:i + 2048]) for i in range(0, len(X_te), 2048)])
+        prob = torch.softmax(logits, 1)[:, 1].cpu().numpy()
+    log(f"  [cvcd] cv_val {val_cv_acc:.3f}, ens{len(cal_sessions)} {ens_test_acc:.3f}, "
+        f"single_distill {float(((prob > 0.5) == ds.y[m_te]).mean()):.3f} (epochs={target_epochs}, {train_time:.1f}s)")
+    info = {"best_epoch": target_epochs, "epochs_run": target_epochs, "val_acc": val_cv_acc,
+            "ens_test_acc": ens_test_acc, "train_time_s": round(train_time, 1),
+            "n_train": int(m_cal.sum()), "n_val": 0, "n_test": int(m_te.sum()), **rec_info}
+    return {
+        "test_mask": m_te, "score": prob, "pred": (prob > 0.5).astype(np.int64), "info": info, "history": None,
+        "checkpoint": {"state_dict": ckpt_state, "channel_mean": mean, "channel_std": std,
+                       "model_cfg": model_cfg, "train_cfg": train_cfg, "variant": variant, "n_channels": ds.X.shape[1],
+                       "n_times": ds.X.shape[2], "fold": fold.name, "student": is_student},
+    }

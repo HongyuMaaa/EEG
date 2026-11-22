@@ -44,7 +44,7 @@ from aved.config import load_config  # noqa: E402
 from aved.data import (PROTOCOLS, SESSIONS, SUBJECTS, fold_subjects, limit_train_sessions, load_dataset,  # noqa: E402
                        make_folds)
 from aved.train import resolve_device, train_dcpm, train_eegnet, limit_gpu_memory, VRAM_HELP  # noqa: E402
-from aved.train_red import train_red  # noqa: E402
+from aved.train_red import train_red, train_red_cvcd  # noqa: E402
 from pretrain_subjects import pretrain_path  # noqa: E402
 
 RED_METHODS = tuple(yaml.safe_load((ROOT / "configs/red.yaml").read_text())["variants"])
@@ -146,9 +146,10 @@ def main() -> None:
         device = resolve_device(args.device)
     elif args.method in RED_METHODS:
         red = yaml.safe_load((ROOT / "configs/red.yaml").read_text())
-        method_cfg = {"model": yaml.safe_load((ROOT / "configs/eegnet.yaml").read_text())["model"],
+        method_cfg = {"model": dict(yaml.safe_load((ROOT / "configs/eegnet.yaml").read_text())["model"]),
                       "training": dict(red["training"][args.protocol]), "teacher": dict(red["teacher"]),
                       "loss": dict(red["loss"]), "variant": red["variants"][args.method]}
+        method_cfg["model"].update(method_cfg["variant"].get("model", {}))       # variant-specific backbone override
         method_cfg["teacher"].update(method_cfg["variant"].get("teacher", {}))   # variant-specific teacher
         apply_overrides(method_cfg, args.set)
         if args.max_epochs:
@@ -211,8 +212,12 @@ def main() -> None:
             out = train_eegnet(fold, ds, method_cfg["model"], method_cfg["training"], device, args.seed,
                                init_state=init_state)
         elif args.method in RED_METHODS:
-            out = train_red(fold, ds, method_cfg, method_cfg["variant"], device, args.seed,
-                            teacher_dir / f"{fold.name}.pt", init_state=init_state)
+            if method_cfg["variant"].get("cvcd", False):
+                out = train_red_cvcd(fold, ds, method_cfg, method_cfg["variant"], device, args.seed,
+                                     teacher_dir / f"{fold.name}.pt")
+            else:
+                out = train_red(fold, ds, method_cfg, method_cfg["variant"], device, args.seed,
+                                teacher_dir / f"{fold.name}.pt", init_state=init_state)
         else:
             out = train_dcpm(fold, ds, method_cfg)
         out["info"].update(device=str(device), git_commit=run_info["git_commit"])
