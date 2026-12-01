@@ -54,3 +54,18 @@ variants:
                       model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
   red_ivrm_cvcd5_tp: {n2n: true,  critic: true,  kd_naive: false, target: group_loo, cvcd: true, ivrm: true,
                       model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  # --- verification branch: fixed sensor RED-v2, OOF logit KD, and Feature-Space Privileged Distillation (FPD) ---
+  oof_kd_tp:         {n2n: false, critic: false, kd_naive: false, oof_kd: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [2, 3, 5, 6], val_k: 3, always_train: false}}
+  red_v2_tp:         {n2n: true,  critic: true,  kd_naive: false, clean_red: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  red_v2_avg_tp:     {n2n: true,  critic: true,  kd_naive: false, clean_red: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [2, 3, 5, 6], val_k: 3}}
+  fpd_tp:            {n2n: false, critic: false, kd_naive: false, fpd: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  fpd_avg_tp:        {n2n: false, critic: false, kd_naive: false, fpd: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [2, 3, 5, 6], val_k: 3}}
+  fpd_selfinput_tp:  {n2n: false, critic: false, kd_naive: false, fpd: true, target: self,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}
+  fpd_cvcd5_tp:      {n2n: false, critic: false, kd_naive: false, fpd: true, cvcd: true, target: group_loo,
+                      model: {pool2: 2}, teacher: {k_set: [1], val_k: 1}}

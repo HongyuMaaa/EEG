@@ -46,6 +46,21 @@ class EEGNet(nn.Module):
         h1 = self.block1b(self.spatial(self.block1(x.unsqueeze(1))))
         return h1, self.block2(h1)
 
+    def encode_with_clean(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Single-pass forward returning (h1, h1_clean, f2_clean, feat) without extra BatchNorm updates."""
+        h1_clean = self.block1b[:3](self.spatial(self.block1(x.unsqueeze(1))))
+        h1 = self.block1b[3](h1_clean)
+        f2_map = self.block2[:6](h1)
+        feat = self.block2[7](self.block2[6](f2_map))
+        return h1, h1_clean, f2_map.flatten(1), feat
+
+    @torch.no_grad()
+    def encode_deterministic(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Dropout-free (h1_clean, f2_clean, logits) for a frozen teacher in eval mode."""
+        h1_clean = self.block1b[:3](self.spatial(self.block1(x.unsqueeze(1))))
+        f2_clean = self.block2[:6](h1_clean).flatten(1)
+        return h1_clean, f2_clean, self.classifier(f2_clean)
+
     def features(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, channels, times) -> (batch, n_feat)."""
         return self.encode(x)[1]

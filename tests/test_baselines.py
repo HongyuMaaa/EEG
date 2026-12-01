@@ -310,3 +310,86 @@ def test_train_red_cvcd_runs_single_eegnet_without_test_leakage():
     assert out["test_mask"].sum() == 36
     assert out["score"].shape == (36,) and "ens_test_acc" in out["info"]
     assert out["checkpoint"]["model_cfg"]["pool2"] == 2
+
+
+def test_ea_and_sym_ea_preserve_car_whiten_and_commute_with_mirror():
+    from aved.ea import apply_ea, ea_whitener, sym_channel_stats, sym_ea_whitener
+    from aved.models.lrmoe import mirror_index
+    rng = np.random.default_rng(42)
+    X = rng.standard_normal((120, 21, 58)).astype(np.float32)
+    # Induce strong asymmetric channel scaling and spatial correlation, then apply CAR
+    scales = np.linspace(0.5, 4.0, 21, dtype=np.float32)
+    A_mix = rng.standard_normal((21, 21)).astype(np.float32)
+    X = np.einsum("cd,ndt->nct", A_mix, X * scales[None, :, None])
+    X = X - X.mean(axis=1, keepdims=True)                      # CAR: 1^T X = 0
+
+    W, mu = ea_whitener(X, reg=0.0)
+    Xw = apply_ea(X, W, mu)
+    # 1. CAR preserved
+    assert np.allclose(Xw.mean(axis=1), 0.0, atol=1e-4)
+    # 2. Active 20-D CAR subspace eigenvalues == 1.0, 1 null mode ~ 0.0
+    Xc = Xw.astype(np.float64) - Xw.mean(axis=(0, 2), keepdims=True)
+    cov = np.einsum("nct,ndt->cd", Xc, Xc) / (Xc.shape[0] * Xc.shape[2])
+    evals = np.sort(np.linalg.eigvalsh(cov))
+    assert abs(evals[0]) < 1e-5
+    assert np.allclose(evals[1:], 1.0, atol=1e-3)
+
+    # 3. SymEA commutes identically with hemispheric mirror M: W_sym(M X) == M(W_sym X)
+    m = mirror_index(CH21)
+    Ws, mus = sym_ea_whitener(X, CH21, reg=0.01)
+    lhs = apply_ea(X[:, m], Ws, mus)
+    rhs = apply_ea(X, Ws, mus)[:, m]
+    assert np.allclose(lhs, rhs, atol=1e-5)
+
+    # 4. sym_channel_stats gives identical std for homologous mirror pairs
+    mu_s, sd_s = sym_channel_stats(X, CH21)
+    assert np.allclose(sd_s, sd_s[m], atol=1e-6) and np.allclose(mu_s, mu_s[m], atol=1e-6)
+
+
+def test_fpd_clean_red_and_fpd_cvcd_run_cleanly():
+    import tempfile
+    from aved.data import Fold
+    from aved.train_red import train_red, train_red_cvcd
+    rng = np.random.default_rng(7)
+    n = 6 * 36
+    sess = np.repeat(SESSIONS, 36)
+    y = np.tile(np.repeat([0, 1], 18), 6).astype(np.int64)
+    group = 100000 + sess * 1000 + np.tile(np.repeat(np.arange(6), 6), 6)
+    ds = Dataset(rng.standard_normal((n, 21, 58)).astype(np.float32), y, np.ones(n, int), sess, np.arange(n),
+                 y, y, CH21, 200.0, np.zeros(58), group)
+    fold = Fold("within", "sub01_test1", (1,), 1, (1,), 2, (1,), (3, 4, 5, 6))
+    cfg = {
+        "model": {"F1": 8, "D": 2, "pool2": 2},
+        "training": {"dropout": 0.5, "batch_size": 32, "lr": 1e-3, "max_epochs": 2, "patience": 5},
+        "teacher": {"k_set": [1], "draws_per_epoch": 2, "val_k": 1, "max_epochs": 2, "patience": 5},
+        "loss": {"lambda_n2n": 1.0, "beta_lateral": 1.0, "lambda_critic": 0.5, "lambda_kd": 1.0, "tau": 2.0},
+    }
+    with tempfile.TemporaryDirectory() as d:
+        t_path = Path(d) / "t.pt"
+        for var in (
+            {"n2n": False, "critic": False, "kd_naive": False, "fpd": True, "target": "group_loo"},
+            {"n2n": True, "critic": True, "kd_naive": False, "clean_red": True, "target": "group_loo"},
+        ):
+            out = train_red(fold, ds, cfg, var, torch.device("cpu"), 0, t_path, log=lambda *a: None)
+            assert out["score"].shape == (36,)
+        var_cv = {"n2n": False, "critic": False, "kd_naive": False, "fpd": True, "cvcd": True, "target": "group_loo"}
+        out_cv = train_red_cvcd(fold, ds, cfg, var_cv, torch.device("cpu"), 0, t_path, log=lambda *a: None)
+        assert out_cv["score"].shape == (36,) and "ens_test_acc" in out_cv["info"]
+
+
+def test_ch2_calibrated_consistency_and_milrmoe():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from run_ch2_verify import MILRMoE, calibrated_consistency
+    groups = np.repeat(np.arange(10), 6)
+    sessions = np.ones(60, dtype=int)
+    lab = np.repeat([0, 1] * 5, 6)
+    # Shifted probabilities [0.60, 0.90]: old (prob > 0.5) gives 0.50, calibrated_consistency must give 1.0!
+    shifted = np.where(lab == 1, 0.90, 0.60)
+    cons_cal, score_cal = calibrated_consistency(shifted, groups, sessions)
+    assert cons_cal == 1.0 and score_cal > 0.95
+    model = MILRMoE(CH21, 58, 200.0, pool2=2).eval()
+    x = torch.randn(6, 21, 58)
+    lo, g, _ = model(x)
+    assert lo.shape == (6, 2) and g.shape == (6, 6)
+
+

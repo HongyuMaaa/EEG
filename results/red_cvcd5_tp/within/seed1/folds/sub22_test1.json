@@ -1,0 +1,33 @@
+{
+  "fold": "sub22_test1",
+  "test_session": 1,
+  "val_subjects": [
+    22
+  ],
+  "val_session": 2,
+  "train_sessions": [
+    3,
+    4,
+    5,
+    6
+  ],
+  "accuracy": 0.75,
+  "per_subject": {
+    "22": {
+      "accuracy": 0.75,
+      "n_test": 480
+    }
+  },
+  "best_epoch": 30,
+  "epochs_run": 30,
+  "val_acc": 0.7380788326263428,
+  "ens_test_acc": 0.7604166666666666,
+  "train_time_s": 285.1,
+  "n_train": 2398,
+  "n_val": 0,
+  "n_test": 480,
+  "recon_r2_test": -0.0044,
+  "recon_r2_lateral_test": 0.0061,
+  "device": "cuda",
+  "git_commit": "1392dd006fe07fe1644b59246d7bef96ec3438fa"
+}

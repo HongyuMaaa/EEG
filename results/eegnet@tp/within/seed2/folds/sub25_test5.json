@@ -1,0 +1,31 @@
+{
+  "fold": "sub25_test5",
+  "test_session": 5,
+  "val_subjects": [
+    25
+  ],
+  "val_session": 6,
+  "train_sessions": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "accuracy": 0.775,
+  "per_subject": {
+    "25": {
+      "accuracy": 0.775,
+      "n_test": 480
+    }
+  },
+  "best_epoch": 111,
+  "epochs_run": 161,
+  "val_acc": 0.8062500357627869,
+  "test_loss": 0.4692772626876831,
+  "train_time_s": 41.9,
+  "n_train": 1920,
+  "n_val": 480,
+  "n_test": 480,
+  "device": "cuda",
+  "git_commit": "1392dd006fe07fe1644b59246d7bef96ec3438fa"
+}

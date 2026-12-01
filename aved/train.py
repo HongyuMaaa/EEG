@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import os
 import time
 from pathlib import Path
+
+if os.name == "nt":
+    try:
+        ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:
+        pass
 
 import numpy as np
 import torch
