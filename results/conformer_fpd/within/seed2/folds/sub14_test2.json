@@ -1,0 +1,14 @@
+{
+  "fold": "sub14_test2",
+  "test_session": 2,
+  "accuracy": 0.6388308977035491,
+  "per_subject": {
+    "14": {
+      "accuracy": 0.6388308977035491,
+      "n_test": 479
+    }
+  },
+  "best_epoch": 10,
+  "teacher_best_ep": 7,
+  "train_time_s": 66.5
+}

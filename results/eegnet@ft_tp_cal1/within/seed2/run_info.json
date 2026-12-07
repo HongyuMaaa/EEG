@@ -1,0 +1,28 @@
+{
+  "method": "eegnet",
+  "run_name": "eegnet@ft_tp_cal1",
+  "protocol": "within",
+  "seed": 2,
+  "init": "pretrain_tp",
+  "n_train_sessions": 1,
+  "method_config": {
+    "model": {
+      "F1": 8,
+      "D": 2,
+      "F2": 16,
+      "kern_length": 32,
+      "sep_length": 16,
+      "pool1": 4,
+      "pool2": 2,
+      "spatial_max_norm": 1.0,
+      "dense_max_norm": 0.25
+    },
+    "training": {
+      "dropout": 0.5,
+      "batch_size": 64,
+      "lr": 0.001,
+      "max_epochs": 500,
+      "patience": 50
+    }
+  }
+}

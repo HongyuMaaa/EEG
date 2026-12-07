@@ -1,0 +1,23 @@
+{
+  "fold": "sub15_test1",
+  "test_session": 1,
+  "accuracy": 0.8583333333333333,
+  "per_subject": {
+    "15": {
+      "accuracy": 0.8583333333333333,
+      "n_test": 480
+    }
+  },
+  "n_components": 2,
+  "val_acc": 0.8625,
+  "val_acc_grid": {
+    "1": 0.85,
+    "2": 0.8625,
+    "4": 0.81875,
+    "8": 0.75625
+  },
+  "train_time_s": 1.2,
+  "n_train": 1920,
+  "n_val": 480,
+  "n_test": 480
+}

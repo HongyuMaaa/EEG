@@ -1,0 +1,60 @@
+{
+  "method": "red_tp",
+  "run_name": "red_tp@ft_cal2",
+  "protocol": "within",
+  "seed": 2,
+  "init": "pretrain_tp",
+  "n_train_sessions": 2,
+  "method_config": {
+    "model": {
+      "F1": 8,
+      "D": 2,
+      "F2": 16,
+      "kern_length": 32,
+      "sep_length": 16,
+      "pool1": 4,
+      "pool2": 2,
+      "spatial_max_norm": 1.0,
+      "dense_max_norm": 0.25
+    },
+    "training": {
+      "dropout": 0.5,
+      "batch_size": 64,
+      "lr": 0.001,
+      "max_epochs": 500,
+      "patience": 50
+    },
+    "teacher": {
+      "k_set": [
+        1
+      ],
+      "draws_per_epoch": 6,
+      "val_k": 1,
+      "max_epochs": 300,
+      "patience": 40,
+      "always_train": true
+    },
+    "loss": {
+      "lambda_n2n": 1.0,
+      "beta_lateral": 1.0,
+      "lambda_critic": 0.5,
+      "lambda_kd": 1.0,
+      "tau": 2.0
+    },
+    "variant": {
+      "n2n": true,
+      "critic": true,
+      "kd_naive": false,
+      "target": "group_loo",
+      "model": {
+        "pool2": 2
+      },
+      "teacher": {
+        "k_set": [
+          1
+        ],
+        "val_k": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "fold": "sub06_test1",
+  "test_session": 1,
+  "accuracy": 0.7604166666666666,
+  "per_subject": {
+    "6": {
+      "accuracy": 0.7604166666666666,
+      "n_test": 480
+    }
+  },
+  "best_epoch": 28,
+  "train_time_s": 66.7
+}

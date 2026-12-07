@@ -1,0 +1,23 @@
+{
+  "fold": "sub07_test3",
+  "test_session": 3,
+  "accuracy": 0.8,
+  "per_subject": {
+    "7": {
+      "accuracy": 0.8,
+      "n_test": 480
+    }
+  },
+  "n_components": 1,
+  "val_acc": 0.7333333333333333,
+  "val_acc_grid": {
+    "1": 0.7333333333333333,
+    "2": 0.725,
+    "4": 0.6895833333333333,
+    "8": 0.6708333333333333
+  },
+  "train_time_s": 1.2,
+  "n_train": 1920,
+  "n_val": 480,
+  "n_test": 480
+}

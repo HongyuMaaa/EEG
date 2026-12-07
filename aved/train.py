@@ -27,8 +27,13 @@ def set_seed(seed: int) -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
+    if os.environ.get("AVED_FAST_CUDNN") == "1":
+        torch.backends.cudnn.deterministic = False
+        torch.backends.cudnn.benchmark = True
+        torch.set_float32_matmul_precision("high")
+    else:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
 
 
 def resolve_device(name: str) -> torch.device:
@@ -84,8 +89,13 @@ def train_eegnet(fold: Fold, ds: Dataset, model_cfg: dict, train_cfg: dict, devi
             except Exception:
                 pace_ms = 0.0
         perm = torch.randperm(len(ytr), generator=gen).to(device)
-        total = 0.0
+        total_t = torch.zeros((), device=device)
         for step_i, i in enumerate(range(0, len(perm), bs)):
+            if step_i > 0 and step_i % 16 == 0 and pace_path:
+                try:
+                    pace_ms = float(Path(pace_path).read_text().strip())
+                except Exception:
+                    pace_ms = 0.0
             idx = perm[i:i + bs]
             if len(idx) < 2:          # BatchNorm needs > 1 sample
                 continue
@@ -94,13 +104,17 @@ def train_eegnet(fold: Fold, ds: Dataset, model_cfg: dict, train_cfg: dict, devi
             loss.backward()
             opt.step()
             model.apply_max_norm()
-            total += loss.item() * len(idx)
+            total_t += loss.detach() * len(idx)
             if pace_ms > 0.0 and step_i % 2 == 0:
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 time.sleep(pace_ms / 1000.0)
+        total = float(total_t.item())
         val_loss, val_acc, _ = _evaluate(model, Xva, yva, loss_fn, bs * 8)
         history.append({"epoch": epoch, "train_loss": total / len(ytr), "val_loss": val_loss, "val_acc": val_acc})
         if val_loss < best["val_loss"]:
-            best = {"val_loss": val_loss, "epoch": epoch, "state": copy.deepcopy(model.state_dict())}
+            best = {"val_loss": val_loss, "epoch": epoch,
+                    "state": {k: v.detach().clone() for k, v in model.state_dict().items()}}
         if epoch % 10 == 0 or epoch == 1:
             log(f"  epoch {epoch:3d} train_loss {history[-1]['train_loss']:.4f} "
                 f"val_loss {val_loss:.4f} val_acc {val_acc:.3f}")
@@ -149,7 +163,7 @@ def train_dcpm(fold: Fold, ds: Dataset, cfg: dict, log=print) -> dict:
         "test_mask": te, "score": score, "pred": (score > 0).astype(np.int64),
         "info": {"n_components": best_m, "val_acc": val_accs[best_m], "val_acc_grid": val_accs,
                  "train_time_s": round(time.perf_counter() - t0, 1),
-                 "n_train": int(tr.sum()), "n_val": int(va.sum()), "n_test": int(te.sum()), **init_info},
+                 "n_train": int(tr.sum()), "n_val": int(va.sum()), "n_test": int(te.sum())},
         "history": None,
         "checkpoint": {"model": clf, "cfg": cfg, "fold": fold.name},
     }
@@ -165,7 +179,10 @@ def load_checkpoint(path) -> dict:
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
     if "state_dict" in ckpt:
         model = EEGNet(ckpt["n_channels"], ckpt["n_times"], dropout=ckpt["train_cfg"]["dropout"], **ckpt["model_cfg"])
-        model.load_state_dict(ckpt["state_dict"])
+        sd = ckpt["state_dict"]
+        if any(k.startswith("eegnet.") for k in sd):
+            sd = {k[len("eegnet."):]: v for k, v in sd.items() if k.startswith("eegnet.")}
+        model.load_state_dict(sd)
         ckpt["model"] = model.eval()
     return ckpt
 

@@ -1,0 +1,36 @@
+{
+  "fold": "sub09_test5",
+  "test_session": 5,
+  "val_subjects": [
+    9
+  ],
+  "val_session": 6,
+  "train_sessions": [
+    1,
+    2
+  ],
+  "accuracy": 0.692144373673036,
+  "per_subject": {
+    "9": {
+      "accuracy": 0.692144373673036,
+      "n_test": 471
+    }
+  },
+  "best_epoch": 86,
+  "epochs_run": 136,
+  "val_acc": 0.7312500476837158,
+  "train_time_s": 45.0,
+  "n_train": 960,
+  "n_val": 480,
+  "n_test": 471,
+  "teacher_best_epoch": 31,
+  "teacher_train_time_s": 16.4,
+  "teacher_val_acc_avg": 0.7250000238418579,
+  "teacher_test_acc_avg1": 0.6921443939208984,
+  "teacher_test_acc_avg3": 0.7750000357627869,
+  "teacher_test_acc_avg6": 0.8625000715255737,
+  "init_val_acc": 0.6812500357627869,
+  "init_test_acc": 0.5923567414283752,
+  "recon_r2_test": -0.0192,
+  "recon_r2_lateral_test": -0.0151
+}

@@ -1,0 +1,32 @@
+{
+  "fig1_n200_175_245_attribution_pct": {
+    "eegnet": 31.54,
+    "eegnet@tp": 35.74,
+    "fpd_tp": 35.72
+  },
+  "fig2_evoked_cov_pct": 1.95,
+  "fig2_leadfield_cos": {
+    "physical": 0.672,
+    "ea": 0.473
+  },
+  "fig3_online_stream": {
+    "block1_zero_shot_pct": 63.45,
+    "blocks7_12_s46_pct": 69.88,
+    "all_96chars_pct": 68.6,
+    "mean_adapt_ms": 2266.4
+  },
+  "fig3_budget_curve_pct": {
+    "0": 63.13,
+    "4": 65.07,
+    "8": 66.01,
+    "16": 68.22,
+    "32": 70.14,
+    "48": 72.18
+  },
+  "fig4_pareto_ours": {
+    "0.0": 72.18,
+    "2.0": 73.78,
+    "4.0": 74.93,
+    "8.0": 75.98
+  }
+}

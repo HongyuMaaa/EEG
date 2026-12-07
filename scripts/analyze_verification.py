@@ -233,6 +233,54 @@ def main() -> None:
             char1_lines.append(f"| {r_val} | `{m}` | {100*ca.mean():.2f} | {ci.mean():.2f} | {de:+.2f} | {dtp:+.2f} |")
     sections.append("\n".join(char1_lines))
 
+    # 6. Item 1: Unlabelled Budget Curve & Causal Online Streaming Speller
+    item1_budget = ["gtp_rcr_full_raw", "gtp_budget_c04", "gtp_budget_c08", "gtp_budget_c16", "gtp_budget_c32",
+                    "gtp_rcr_corapl_distill1", "gtp_online_s46", "rcr_top3_rapl"]
+    if (results / "gtp_budget_c08").exists():
+        sections.append("\n## 6A. Item 1 — Chapter 2 Unlabelled Character Budget Curve & Causal Online S4–6 (3 Seeds vs `gtp_rcr_full_raw`)")
+        sections.append(compare_table(results, "loso", item1_budget, "gtp_rcr_full_raw"))
+        sections.append("\n## 6B. Item 1 — Full 6-Session Causal Online Streaming (`gtp_online_stream` vs Zero-Shot `eegnet_tp_loso`)")
+        sections.append(compare_table(results, "loso", ["eegnet_sz", "eegnet", "eegnet_tp_loso", "gtp_online_stream"], "eegnet_tp_loso"))
+
+    # 7. Item 2: External Baselines, Faithful Paper DCPM, & Conformer Model-Agnostic Distillation
+    ext_ch1 = ["dcpm", "dcpm_paper", "dcpm_paper_plain", "xdawn_tslr", "shallowconvnet", "eegnet",
+               "eegconformer", "conformer_fpd", "eegnet@tp", "fpd_tp", "eegnet_cvcd5_tp"]
+    if (results / "eegconformer").exists() or (results / "xdawn_tslr").exists():
+        sections.append("\n## 7A. Item 2 — Chapter 1 External Baselines & Conformer + FPD (vs `eegconformer` and `eegnet@tp`)")
+        ref_ext1 = "eegconformer" if (results / "eegconformer" / "within").exists() else "eegnet@tp"
+        sections.append(compare_table(results, "within", ext_ch1, ref_ext1))
+
+    ext_ch2_all6 = ["dcpm", "dcpm_paper", "xdawn_tslr", "shallowconvnet", "eegnet", "eegconformer", "eegnet_tp_loso"]
+    if (results / "xdawn_tslr" / "loso").exists():
+        sections.append("\n## 7B. Item 2 — Chapter 2 Zero-Shot External Baselines (All 6 Sessions vs `eegnet_tp_loso`)")
+        sections.append(compare_table(results, "loso", ext_ch2_all6, "eegnet_tp_loso"))
+
+    if (results / "conformer_corapl_distill1").exists():
+        sections.append("\n## 7C. Item 2 — Model-Agnostic Co-RAPL-Distill1 on `EEGConformer` (Sessions 4–6 vs `conformer_full_raw`)")
+        sections.append(compare_table(results, "loso",
+                                      ["dcpm_paper", "xdawn_tslr", "shallowconvnet",
+                                       "conformer_full_raw", "conformer_corapl_top3", "conformer_corapl_distill1",
+                                       "rcr_top3_rapl", "gtp_rcr_corapl_distill1"], "conformer_full_raw", sessions=[4, 5, 6]))
+
+    # 8. Item 3: Cross-Chapter Bidirectional Bridge & 3-Seed Scarce Calibration Pareto Curve
+    cal1_3s = ["eegnet@cal1", "eegnet@ft_cal1", "red_selfteacher@cal1", "red_selfteacher@ft_cal1",
+               "eegnet@tp_cal1", "fpd_tp@cal1", "red_tp@cal1",
+               "eegnet@ft_tp_cal1", "fpd_tp@ft_cal1", "red_tp@ft_cal1"]
+    sections.append("\n## 8A. Item 3 — 3-Seed Scarce 1-Session Calibration & Ch2->Ch1 Pretraining Bridge (`cal1` vs `eegnet@cal1` & `eegnet@tp_cal1`)")
+    sections.append(compare_table(results, "within", cal1_3s, "eegnet@tp_cal1"))
+    sections.append("\n### Paired vs Original 4-Session `eegnet` (`74.48%`) — Does 1 Session Match 4 Sessions?")
+    sections.append(compare_table(results, "within", ["eegnet", "eegnet@cal1", "red_selfteacher@ft_cal1",
+                                                      "red_tp@cal1", "fpd_tp@ft_cal1", "red_tp@ft_cal1",
+                                                      "red_tp@ft_cal2", "red_tp@ft", "eegnet_cvcd5_tp"], "eegnet"))
+
+    if (results / "gtp_fpd_corapl_distill1").exists():
+        sections.append("\n## 8B. Item 3 — Ch1 FPD-tp Source Experts -> Ch2 Adaptation (`gtp_fpd_*` vs `gtp_rcr_full_raw`, Seed 0)")
+        sections.append(compare_table(results, "loso",
+                                      ["gtp_rcr_full_raw", "gtp_fpd_full_raw", "gtp_rcr_full_rapl", "gtp_fpd_full_rapl",
+                                       "gtp_rcr_corapl_top3", "gtp_fpd_corapl_top3",
+                                       "gtp_rcr_corapl_distill1", "gtp_fpd_corapl_distill1"],
+                                      "gtp_rcr_full_raw", seeds=[0]))
+
     out_path = ROOT / "results" / "verification_stats_summary.md"
     text = "\n\n".join(sections) + "\n"
     out_path.write_text(text, encoding="utf-8")

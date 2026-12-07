@@ -393,3 +393,50 @@ def test_ch2_calibrated_consistency_and_milrmoe():
     assert lo.shape == (6, 2) and g.shape == (6, 6)
 
 
+def test_batched_eegnet_matches_independent_experts_and_external_baselines_run():
+    from aved.models.baselines_ext import BatchedEEGNet, EEGConformer, ShallowConvNet, XdawnTSLR
+    torch.manual_seed(0)
+    M = 3
+    nets = [EEGNet(21, 58, pool2=2, dropout=0.0) for _ in range(M)]
+    bnet = BatchedEEGNet(M, 21, 58, pool2=2, dropout=0.0)
+    bnet.load_from_experts(nets)
+
+    # Distinct batches per expert: zero cross-talk in train() AND eval()
+    x = torch.randn(8, M, 21, 58)
+    for train_mode in (True, False):
+        bnet.train(train_mode)
+        for n in nets:
+            n.train(train_mode)
+        out_b = bnet(x)
+        out_s = torch.stack([nets[m](x[:, m]) for m in range(M)], dim=0)
+        assert torch.allclose(out_b, out_s, atol=1e-5)
+
+    # Extracted experts reproduce exact predictions
+    bnet.apply_max_norm()
+    for m in range(M):
+        ext = bnet.extract_expert(m)
+        bnet.eval()
+        assert torch.allclose(ext(x[:, m]), bnet(x)[m], atol=1e-5)
+
+    # ShallowConvNet, EEGConformer, and XdawnTSLR shapes & clean taps
+    xs = torch.randn(6, 21, 58)
+    scn = ShallowConvNet(21, 58)
+    assert scn(xs).shape == (6, 2)
+    scn.apply_max_norm()
+
+    conf = EEGConformer(21, 58)
+    _, h1_c, f2_c, feat = conf.encode_with_clean(xs)
+    h1_det, f2_det, lo_det = conf.encode_deterministic(xs)
+    assert conf(xs).shape == (6, 2) and lo_det.shape == (6, 2)
+    assert h1_c.shape == h1_det.shape and f2_c.shape == f2_det.shape
+    conf.apply_max_norm()
+
+    rng = np.random.default_rng(1)
+    X_np = rng.standard_normal((48, 21, 58)).astype(np.float32)
+    y_np = np.tile([0, 1], 24)
+    xd = XdawnTSLR(nfilter=2, c_grid=(0.1, 1.0)).fit_with_val(X_np[:32], y_np[:32], X_np[32:], y_np[32:])
+    p1 = xd.predict_proba1(X_np[32:])
+    assert p1.shape == (16,) and np.all((p1 >= 0.0) & (p1 <= 1.0))
+
+
+

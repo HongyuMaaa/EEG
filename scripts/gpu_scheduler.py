@@ -70,13 +70,15 @@ class GPUPacer:
                 recent.pop(0)
             avg_u = sum(recent) / len(recent)
 
-            # Proportional step adjustment around [target_low, target_high]
-            if avg_u > self.target_high:
-                step = 2.0 if avg_u < 94.0 else 5.0
+            # Fast closed-loop control around [target_low, target_high]:
+            # - Instant backoff if a game/video spike pushes total GPU >= 92% so LoL/Bilibili never stutters;
+            # - Aggressive speed-up when GPU < target_low so background jobs run at peak 85-89% throughput.
+            if u >= 93.0 or avg_u > self.target_high:
+                step = 3.0 if u >= 95.0 else 1.2
                 pace = min(pace + step, 150.0)
                 self.pace_file.write_text(f"{pace:.2f}")
             elif avg_u < self.target_low and pace > 0.0:
-                step = 1.5 if avg_u > self.target_low - 8.0 else 4.0
+                step = 2.5 if avg_u < self.target_low - 10.0 else 1.0
                 pace = max(pace - step, 0.0)
                 self.pace_file.write_text(f"{pace:.2f}")
 
@@ -88,7 +90,7 @@ class GPUPacer:
                     flush=True,
                 )
                 last_log = now
-            self.stop_evt.wait(1.2)
+            self.stop_evt.wait(0.8)
 
     def stop(self) -> None:
         self.stop_evt.set()
@@ -118,6 +120,7 @@ def run_job_stage(jobs: list[tuple[str, list[str]]], root: Path, log_dir: Path, 
             os.environ,
             OMP_NUM_THREADS="1",
             MKL_NUM_THREADS="1",
+            AVED_FAST_CUDNN="1",
             AVED_PACE_FILE=str(pace_file),
         )
         with open(log_path, "a", encoding="utf-8") as fh:

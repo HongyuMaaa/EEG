@@ -1,0 +1,14 @@
+{
+  "fold": "sub10",
+  "test_session": null,
+  "accuracy": 0.6677083333333333,
+  "per_subject": {
+    "10": {
+      "accuracy": 0.6677083333333333,
+      "n_test": 2880
+    }
+  },
+  "best_C": 5.0,
+  "val_acc": 0.603125,
+  "train_time_s": 95.75
+}

@@ -1,0 +1,28 @@
+{
+  "fold": "sub09_test3",
+  "test_session": 3,
+  "val_subjects": [
+    9
+  ],
+  "val_session": 4,
+  "train_sessions": [
+    5
+  ],
+  "accuracy": 0.6916666666666667,
+  "per_subject": {
+    "9": {
+      "accuracy": 0.6916666666666667,
+      "n_test": 480
+    }
+  },
+  "best_epoch": 56,
+  "epochs_run": 106,
+  "val_acc": 0.6770833730697632,
+  "test_loss": 0.5603148937225342,
+  "train_time_s": 8.5,
+  "n_train": 471,
+  "n_val": 480,
+  "n_test": 480,
+  "init_val_acc": 0.6604167222976685,
+  "init_test_acc": 0.6520833969116211
+}

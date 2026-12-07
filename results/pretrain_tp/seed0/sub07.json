@@ -1,0 +1,13 @@
+{
+  "subject": 7,
+  "seed": 0,
+  "zero_shot_acc": 0.6034722222222222,
+  "best_epoch": 7,
+  "epochs_run": 27,
+  "val_acc": 0.6670142412185669,
+  "test_loss": 0.6637342572212219,
+  "train_time_s": 128.9,
+  "n_train": 69110,
+  "n_val": 8631,
+  "n_test": 2880
+}

@@ -194,10 +194,13 @@ def train_teacher(fold: Fold, ds: Dataset, norm, model_cfg: dict, train_cfg: dic
             opt.step()
             model.apply_max_norm()
             if pace_ms > 0.0 and step_i % 2 == 0:
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 time.sleep(pace_ms / 1000.0)
         val_loss, val_acc = _eval(model, Xva, yva)
         if val_loss < best["val_loss"]:
-            best = {"val_loss": val_loss, "epoch": epoch, "state": copy.deepcopy(model.state_dict())}
+            best = {"val_loss": val_loss, "epoch": epoch,
+                    "state": {k: v.detach().clone() for k, v in model.state_dict().items()}}
         if epoch % 25 == 0 or epoch == 1:
             log(f"  [teacher] epoch {epoch:3d} val_loss {val_loss:.4f} val_acc(avg{tcfg['val_k']}) {val_acc:.3f}")
         if epoch - best["epoch"] >= tcfg["patience"]:
@@ -339,8 +342,10 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
                            for _ in range(variant["avg_aug_draws"])])
             Xep, yep = torch.cat([Xtr, *Xa]), torch.cat([ytr, *ya])
         perm = torch.randperm(len(yep), generator=gen).to(device)
-        sums = {"ce": 0.0, "n2n": 0.0, "critic": 0.0, "kd": 0.0}
+        sums_t = {k: torch.zeros((), device=device) for k in ("ce", "n2n", "critic", "kd")}
         for step_i, i in enumerate(range(0, len(perm), bs)):
+            if step_i > 0 and step_i % 16 == 0:
+                pace_ms = _read_pace_ms()
             b = perm[i:i + bs]
             if len(b) < 2:
                 continue
@@ -355,13 +360,13 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
             else:
                 logits, recon = student(xb)
             loss = F.cross_entropy(logits, yep[b])
-            sums["ce"] += loss.item() * len(b)
+            sums_t["ce"] += loss.detach() * len(b)
             if variant["n2n"]:
                 if vb.any():
                     r, t = recon[vb], tb[vb]
                     l_rec = F.mse_loss(r, t) + lam["beta_lateral"] * F.mse_loss(P @ r, P @ t)
                     loss = loss + lam["lambda_n2n"] * l_rec
-                    sums["n2n"] += l_rec.item() * len(b)
+                    sums_t["n2n"] += l_rec.detach() * len(b)
             if variant["critic"]:
                 rec_in = recon
                 if use_clean_red:
@@ -370,18 +375,18 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
                 t_logits = teacher(rec_in)
                 l_crit = F.cross_entropy(t_logits, ytr[b]) + tau ** 2 * _kd(logits, t_logits.detach(), tau)
                 loss = loss + lam["lambda_critic"] * l_crit
-                sums["critic"] += l_crit.item() * len(b)
+                sums_t["critic"] += l_crit.detach() * len(b)
             if variant["kd_naive"]:
                 if vb.any():
                     with torch.no_grad():
                         t_logits = teacher(tb[vb])
                     l_kd = tau ** 2 * _kd(logits[vb], t_logits, tau)
                     loss = loss + lam["lambda_kd"] * l_kd
-                    sums["kd"] += l_kd.item() * len(b)
+                    sums_t["kd"] += l_kd.detach() * len(b)
             if use_oof_kd and vb.any():
                 l_kd = tau ** 2 * _kd(logits[vb], oof_logits[b][vb], tau)
                 loss = 0.5 * loss + 0.5 * l_kd
-                sums["kd"] += l_kd.item() * len(b)
+                sums_t["kd"] += l_kd.detach() * len(b)
             if use_fpd and vb.any():
                 p1_out = fpd_proj["p1"](h1_c[vb])
                 p2_out = fpd_proj["p2"](f2_c[vb])
@@ -390,19 +395,23 @@ def train_red(fold: Fold, ds: Dataset, cfg: dict, variant: dict, device: torch.d
                 t_lo_proj = teacher.classifier(p2_raw)
                 l_crit_f = F.cross_entropy(t_lo_proj, ytr[b][vb]) + tau ** 2 * _kd(logits[vb], t_lo_proj.detach(), tau)
                 loss = loss + 0.5 * l_f + lam["lambda_critic"] * l_crit_f
-                sums["n2n"] += l_f.item() * len(b)
-                sums["critic"] += l_crit_f.item() * len(b)
+                sums_t["n2n"] += l_f.detach() * len(b)
+                sums_t["critic"] += l_crit_f.detach() * len(b)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             opt.step()
             student.apply_max_norm()
             if pace_ms > 0.0 and step_i % 2 == 0:
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
                 time.sleep(pace_ms / 1000.0)
+        sums = {k: float(v.item()) for k, v in sums_t.items()}
         val_loss, val_acc = _eval(student.eegnet, X[iva], y[iva])
         history.append({"epoch": epoch, **{f"train_{k}": v / len(yep) for k, v in sums.items()},
                         "val_loss": val_loss, "val_acc": val_acc})
         if val_loss < best["val_loss"]:
-            best = {"val_loss": val_loss, "epoch": epoch, "state": copy.deepcopy(student.state_dict())}
+            best = {"val_loss": val_loss, "epoch": epoch,
+                    "state": {k: v.detach().clone() for k, v in student.state_dict().items()}}
         if epoch % 25 == 0 or epoch == 1:
             log(f"  epoch {epoch:3d} ce {history[-1]['train_ce']:.4f} n2n {history[-1]['train_n2n']:.4f} "
                 f"critic {history[-1]['train_critic']:.4f} kd {history[-1]['train_kd']:.4f} "

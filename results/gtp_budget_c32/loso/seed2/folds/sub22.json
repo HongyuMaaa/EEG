@@ -1,0 +1,14 @@
+{
+  "fold": "sub22",
+  "test_session": null,
+  "accuracy": 0.65,
+  "per_subject": {
+    "22": {
+      "accuracy": 0.65,
+      "n_test": 1440
+    }
+  },
+  "n_unlabelled_chars": 32,
+  "n_unlabelled_trials": 958,
+  "adapt_ms": 5135.1
+}
