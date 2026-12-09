@@ -1,0 +1,13 @@
+{
+  "fold": "sub08",
+  "test_session": null,
+  "accuracy": 0.7243055555555555,
+  "per_subject": {
+    "8": {
+      "accuracy": 0.7243055555555555,
+      "n_test": 1440
+    }
+  },
+  "mode": "conf",
+  "ratio": 0.5
+}

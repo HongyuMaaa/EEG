@@ -1,0 +1,12 @@
+{
+  "fold": "sub12",
+  "test_session": null,
+  "accuracy": 0.39652777777777776,
+  "per_subject": {
+    "12": {
+      "accuracy": 0.39652777777777776,
+      "n_test": 1440
+    }
+  },
+  "method": "SHOT_IM_centroid"
+}

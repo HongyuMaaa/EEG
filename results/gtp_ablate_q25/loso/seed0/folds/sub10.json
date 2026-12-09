@@ -1,0 +1,17 @@
+{
+  "fold": "sub10",
+  "test_session": null,
+  "accuracy": 0.7993055555555556,
+  "per_subject": {
+    "10": {
+      "accuracy": 0.7993055555555556,
+      "n_test": 1440
+    }
+  },
+  "top_k": 3,
+  "ema_anchor": 0.2,
+  "q_frac": 0.25,
+  "grp_kd_w": 0.6,
+  "mode": "sym",
+  "div_weight": 1.0
+}

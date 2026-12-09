@@ -246,37 +246,94 @@
 
 ---
 
-## 五、论文前两章叙事重构建议与一键复现指南
+## 五、盲审/答辩防弹补全实验（Patches 1 → 5：无组 TTA 对照、非平衡鲁棒性、收敛在线流式、复杂度与失败案例剖析）
 
-### 5.1 修正并升级后的两章核心贡献体系
+为彻底回应盲审专家与答辩委员会对**重复组因果剥离、自由拼写类别不平衡假设、在线流式精度收敛、伪迹剔除透明性、硬件推理时延与多重比较校正**的深度质疑，我们基于已缓存的 3 种子 × 28 被试 9 专家源库额外完成了 1,428 组严格配对实验与全量量化诊断（完整表格与 JSON 源数据见 [defense_tables.md](file:///e:/课题研究/claude/EEG/results/defense_tables.md) 与 [defense_diagnostics.json](file:///e:/课题研究/claude/EEG/results/defense_diagnostics.json)，配图见 [fig_defense_ablations_and_error.pdf](file:///e:/课题研究/claude/EEG/docs/thesis/figures_v2/fig_defense_ablations_and_error.pdf) / [png](file:///e:/课题研究/claude/EEG/docs/thesis/figures_v2/fig_defense_ablations_and_error.png)）：
+
+### 5.1 通用无重复组 TTA 对照与 `Co-RAPL-Distill1` 组件/超参消融（3 种子 × 28 被试，Holm + BH-FDR 校正）
+
+| 方法 | 说明 | 3 种子准确率 (%) | $\Delta$ vs `gtp_rcr_corapl_distill1` | $\Delta$ vs 零样本 `63.13%` | Holm 校正 $p$ (vs 完整版) | BH-FDR $q$ |
+|---|---|---|---|---|---|---|
+| `gtp_rcr_full_adabn` | 仅 AdaBN | 61.44 ± 7.49 | -10.74 pp | -1.69 pp | $1.79\times 10^{-7}$ | $8.94\times 10^{-8}$ |
+| `gtp_rcr_full_raw` | 零样本未自适应 | 63.13 ± 7.35 | -9.05 pp | — | $1.79\times 10^{-7}$ | $8.94\times 10^{-8}$ |
+| **`gtp_tta_shot`** | **SHOT（ICML 2020，无重复组单试次 IM + 质心伪标签）** | **59.07 ± 12.56** | **-13.12 pp** | **-4.07 pp** | **$2.24\times 10^{-7}$** | **$8.94\times 10^{-8}$** |
+| **`gtp_tta_tent`** | **TENT（ICLR 2021，无重复组 BN 仿射熵最小化）** | **61.54 ± 9.56** | **-10.64 pp** | **-1.59 pp** | **$8.34\times 10^{-7}$** | **$2.50\times 10^{-7}$** |
+| **`gtp_tta_single_pl`** | **单变量因果消融：关闭重复组聚合的单试次伪标签** | **63.95 ± 8.92** | **-8.23 pp** | **+0.82 pp (n.s.)** | **$3.35\times 10^{-7}$** | **$1.12\times 10^{-7}$** |
+| `gtp_ablate_top1` | 仅选 Top-1 专家（无多专家协同） | 71.09 ± 10.62 | -1.09 pp | +7.96 pp | 0.073 | 0.0219 |
+| `gtp_ablate_q25` | 伪标签筛选比例 $q=0.25$ | 71.35 ± 9.67 | -0.83 pp | +8.22 pp | 0.0392 | 0.0112 |
+| `gtp_ablate_no_grp_kd` | 蒸馏仅用单试次集成 logits（去掉组共识蒸馏） | 71.62 ± 9.41 | -0.56 pp | +8.49 pp | 0.071 | 0.0203 |
+| `gtp_ablate_top9` / `top5` | 协同专家数敏感性 $K=9$ / $K=5$ | 71.90 / 71.97 | -0.28 / -0.22 pp | +8.77 / +8.84 pp | 0.202 / 0.284 | 0.0673 / 0.113 |
+| `gtp_ablate_no_ema` | 去掉 EMA 锚定（`ema_anchor=0.0`） | 72.12 ± 9.73 | -0.06 pp | +8.99 pp | 0.748 | 0.442 |
+| **`gtp_rcr_corapl_distill1`** | **本文完整方案（$K=3, q=0.35$, 1× 单模型）** | **72.18 ± 9.86** | — | **+9.05 pp** | — | — |
+| `gtp_ablate_q45` | 伪标签筛选比例 $q=0.45$ | 72.27 ± 9.88 | +0.09 pp | +9.14 pp | 0.748 | 0.408 |
+
+- **铁证闭环：** 在 $-16\text{ dB}$ 微弱 aVEP 上，不利用重复组结构的经典单试次 TTA（`TENT` `61.54%`、`SHOT` `59.07%`）均出现严重确认偏误负迁移；单变量去除重复组结构的 `gtp_tta_single_pl` 仅得 `+0.82 pp`（不显著，$p=0.745$），证明本文 `+9.05 pp` 增益中超过 **90%（`+8.23 pp`, Holm $p=3.35\times 10^{-7}$）** 直接源自多试次重复组共识机制；同时去掉组共识蒸馏目标（`no_grp_kd`）下降 `-0.56 pp`（FDR $q=0.0203$），单专家（`top1`）下降 `-1.09 pp`（最差被试跌 `-16.19 pp`），且对 $K \in \{3,5,9\}$、$q \in \{0.35, 0.45\}$ 保持高度稳健。
+
+### 5.2 自由拼写类别不平衡压力测试（50:50 → 60:40 → 70:30，3 种子 × 28 被试）
+
+| 无标签适配流类别比例 | 对称中位数/Top-q 版（`sym`） | **无 50:50 先验一维双峰谷值版（`conf`）** | 双峰版 vs 对称版优势 | 相对零样本 `63.13%` 净增益 |
+|---|---|---|---|---|
+| **50 : 50（均衡码本）** | **72.18 ± 9.86%** | **71.97 ± 9.80%**（与对称版无显著差异，$p=0.093$） | -0.21 pp | +8.84 pp |
+| **60 : 40（轻度自由拼写偏斜）** | 70.70 ± 9.62% | **71.13 ± 10.01%** | **+0.43 pp** | **+8.00 pp** |
+| **70 : 30（重度偏斜，突破 $q=0.35$ 边界）** | 68.83 ± 9.17% | **70.22 ± 10.26%** | **+1.39 pp** | **+7.09 pp** |
+
+- **彻底化解 P0-1 先验质疑：** 通过引入**位移不变且无类别比例先验的一维双峰谷值（1D 2-Means / Otsu）阈值**替代轮次中位数强制对半切分，在标准 50:50 均衡流上与对称版持平（`71.97%` vs `72.18%`），在极端 **70:30** 自由拼写不平衡流上仍保持 **70.22%**（领先对称版 `+1.39 pp`，甚至超越原 50:50 三专家基线 `rcr_top3_rapl` `69.81%`）。
+
+### 5.3 收敛升级版因果在线块流式拼写器（`gtp_online_v2_stream` / `gtp_online_v2_s46`，3 种子 × 28 被试）
+- **消除在线与离线 `2.30 pp` 落差：** 采用滑动窗口整体池化归一化（消除跨轮次半窗切分方差）+ 收敛型 `18/12` 轮因果更新后：
+  - **全 6 轮 96 字符因果在线均值（`gtp_online_v2_stream`）**：由 v1 的 `68.60%` 跃升至 **`70.32% ± 9.52%`**（较静态零样本 `63.15%` 提升 **`+7.17 pp`**，27/28 被试提升，最差被试 `-0.08 pp`，Holm $p=2.98\times 10^{-8}$）；
+  - **Sessions 4–6 因果段（`gtp_online_v2_s46`）**：由 v1 的 `69.88%` 跃升至 **`71.74% ± 9.94%`**，与离线 48 字符上限 `72.18%` **无统计学显著差异（$\Delta = -0.44\text{ pp}$, Holm $p=0.374$）**；$R=2$ 字符级 ITR 达 **19.77 bits/min**（逼近离线 `20.47 bits/min`），块间异步后台更新耗时远低于 8 字符采集窗口，主界面解码零卡顿。
+
+### 5.4 伪迹剔除审计、模型复杂度/单试次时延、失败案例神经电生理归因与多重校正
+1. **伪迹剔除率全量审计（80,640 原始试次）：** 28 名被试总计仅剔除 **19 个伪迹试次（总体 `0.024%`）**，人均剔除率仅 **`0.02% ± 0.06%`**（中位数 `0.00%`，最高 Sub09 仅 `0.31%`），彻底排除“伪迹过滤虚高准确率”疑虑。
+2. **轻量化复杂度与端到端单试次推理时延（`C=21, T=58`）：**
+   - 本文单模型 `EEGNet@tp / FPD-tp / CVCD5 / Co-RAPL-Distill1 (1×)` 仅含 **1,410 个参数**、**338,688 MACs/试次**，单试次推理耗时仅 **CPU `0.49–0.52 ms` / GPU `0.64–0.66 ms`**（参数量仅为 `EEGConformer` `21,922` 的 **1/15.5**、`ShallowConvNet` `13,202` 的 **1/9.4**、以及 3 专家 `Co-RAPL (3×)` `4,230` 的 **1/3**），完全满足嵌入式低功耗 BCI 实时部署要求。
+3. **个体差异与失败案例神经电生理剖析（$n=28$）：**
+   - 对侧 N200 差值波峰幅值是决定个体解码精度的首要生理驱动因素：与第一章 `CVCD5` 准确率相关性高达 **Pearson $r = +0.840$ ($p = 2.23\times 10^{-8}$)**、与第二章零标签自适应准确率高达 **$r = +0.861$ ($p = 4.24\times 10^{-9}$, Spearman $\rho = +0.880$)**；
+   - Bottom-5 低响应被试（`Sub05, 16, 14, 17, 03`：Ch1 均值 `63.45%`、Ch2 `57.79%`）的 N200 幅值仅为 Top-5 高响应被试（`2.167 µV`）的 **1/4.26（`0.509 µV`）**，物理导联场余弦一致性低 **2.8 倍（`0.301` vs `0.850`）**，且枕叶背景 $\alpha$ 占比更高（`18.68%` vs `15.08%`）。
+4. **Holm-Bonferroni 与 BH-FDR 多重比较校正：** 第一章全部核心提升（`fpd_tp` Holm $p=0.0112$、`red_tp` Holm $p=0.0112$、`eegnet_cvcd5_tp` Holm $p=0.00162$，所有外部基线 Holm $p \le 2.98\times 10^{-7}$）与第二章全部核心提升（所有无组 TTA 对照 Holm $p \le 8.34\times 10^{-7}$）在严格多重检验校正后**100% 保持统计显著**。
+
+---
+
+## 六、论文正文去代码化学术命名体系与一键复现指南
+
+### 6.1 建议写入硕士学位论文正文的统一学术命名对照表
+
+| 论文正文建议学术名称 | 缩写 | 对应仓库实验标识 | 所属章节与角色 |
+|---|---|---|---|
+| 时序保真紧凑解码器 | **TP-EEGNet** | `eegnet@tp` / `eegnet_tp_loso` | 第 1/2 章统一轻量化主干（1,410 参数） |
+| 特征空间特权留一蒸馏 | **FPD-LOO** | `fpd_tp` / `conformer_fpd` | 第 1 章无解码器特权去噪蒸馏 |
+| 重复去噪重构网络 | **TP-RED** | `red_tp` / `red_tp@ft_cal1,2` | 第 1 章稀缺校准去噪监督 + 跨章微调 |
+| 交叉验证全校准单模型蒸馏 | **CV-Distill** | `eegnet_cvcd5_tp` / `fpd_cvcd5_tp` | 第 1 章 1× 推理全校准单模型最优方案 |
+| 互信息时窗专家混合网络 | **MI-LRMoE** | `lrmoe_v2_loso` | 第 2 章零样本个体专门化多专家架构 |
+| 会话校准路由协同自适应与重复共识蒸馏 | **Cal-RCR + Co-RAPL-KD** | `gtp_rcr_corapl_distill1` | 第 2 章离线/批量零标签 1× 单模型最优方案 |
+| 双峰谷值无先验协同自适应蒸馏 | **BV-Co-RAPL-KD** | `gtp_bal_conf` / `gtp_imbal70_conf` | 第 2 章自由拼写类别不平衡鲁棒变体 |
+| 因果块流式在线自适应拼写器 | **Stream-Co-RAPL-KD** | `gtp_online_v2_stream` | 第 2 章零预热即插即拼因果在线方案 |
+
+### 6.2 修正并升级后的两章核心贡献体系
 - **第一章（被试内单试次 aVEP 时序保真解码与特权去噪蒸馏）：**
-  1. 揭示并定量归因紧凑卷积网络在短时锁相视觉 ERP 上的**时间池化坍缩瓶颈**（`pool2=8 -> 2` 单项带来 `+1.28 pp` 全校准增益与 `+3.60 pp` 单轮校准增益，28/28 被试提升）；
-  2. 阐明二分类单试次 ERP 中**输出层 Logit 蒸馏退化与中间特征空间特权留一均值蒸馏有效**的机理边界，在 `EEGNet@tp`（`+0.18 pp` 全校准 / `+0.37 pp` 稀缺校准）与 `EEGConformer`（`+0.73 pp`, $p=2.91\times 10^{-5}$）双架构上证明模型无关性；
-  3. 提出 5 折交叉验证单模型蒸馏（`eegnet_cvcd5_tp` **76.05%**，领先原论文忠实设置 `DCPM_paper` **+2.90 pp**）与跨章预训练稀缺校准方案（2 分钟达 **73.78%**，4 分钟达 **74.93%** 超越 8 分钟传统基线）。
+  1. 揭示并定量归因紧凑卷积网络在短时锁相视觉 ERP 上的**时间池化坍缩瓶颈**（`pool2=8 -> 2` 将 `175–245 ms` N200 归因占比由 `31.54%` 提至 `35.74%`，单项带来 `+1.28 pp` 全校准增益与 `+3.60 pp` 单轮校准增益，28/28 被试提升）；
+  2. 阐明二分类单试次 ERP 中**输出层 Logit 蒸馏退化与中间特征空间特权留一均值蒸馏有效**的机理边界，在 `TP-EEGNet`（`+0.18 pp` 全校准 / `+0.37 pp` 稀缺校准，Holm $p=0.0112$）与 `EEGConformer`（`+0.73 pp`, $p=2.91\times 10^{-5}$）双架构上证明模型无关性；
+  3. 提出 `CV-Distill`（**76.05%**，领先原论文忠实设置 `DCPM_paper` **+2.90 pp**，贝叶斯动态停止 ITR 达 **28.48 bits/min**）与跨章预训练稀缺校准方案（2 分钟达 **73.78%**，4 分钟达 **74.93%** 超越 8 分钟传统基线）。
 - **第二章（跨被试对齐物理边界、在线协同路由与重复共识单模型蒸馏）：**
-  1. 定量揭示 `-16 dB` 锁相 ERP 中自发噪声占单试次协方差 `98.05%` 导致欧氏白化将跨被试导联场余弦一致性由 `0.672` 破坏至 `0.473`，确立全局通道标定与互信息时窗专家混合（`MILRMoE`）的零样本归纳偏置；
-  2. 提出**会话中位数校准路由（Calibrated RCR）+ EMA 锚定协同自训练（Co-RAPL）+ 重复共识单模型蒸馏（`corapl_distill1`）**，在 `EEGNet@tp`（**72.18%**, 1× 推理，28/28 击败原 3× 最佳方案，峰值 ITR **20.78 bits/min**）与 `EEGConformer`（零标签单模型 **+10.45 pp**）上验证跨架构普适性；
-  3. 支持**因果在线即插即拼流式自适应**（96 字符全程因果准确率 **68.60%**，后半程 **69.88%**，每 8 字符后台更新仅 **2.27 s**），并通过双向桥接实验阐明“重复均值蒸馏应作用于目标个体流形”的统一理论边界。
+  1. 定量揭示 `-16 dB` 锁相 ERP 中自发噪声占单试次协方差 `98.05%` 导致欧氏白化将跨被试导联场余弦一致性由 `0.672` 破坏至 `0.473`，确立全局通道标定与 `MI-LRMoE`（门控熵 `0.996 -> 0.899`）的零样本归纳偏置；
+  2. 提出 **Cal-RCR + Co-RAPL-KD**（**72.18%**, 1× 单模型仅 1,410 参数，CPU 推理 `0.52 ms`，28/28 击败原 3× 最佳方案，峰值 ITR **20.78 bits/min**），在 `EEGConformer` 上验证跨架构普适性（单模型零标签 **+10.45 pp**），通过 `TENT / SHOT / Single-Trial PL` 对照证明超过 90% 增益来自重复组共识，并通过 **BV-Co-RAPL-KD** 实现极端 70:30 不平衡自由拼写下仍达 **70.22%**；
+  3. 升级实现收敛型因果在线流式拼写器 **Stream-Co-RAPL-KD**（96 字符全程因果 **70.32%**，Sessions 4–6 段 **71.74%** 追平离线上限，Holm $p=0.374$），并结合反向桥接实验与 28 被试神经生理误差分析构成完整闭环。
 
-### 5.2 新增/修改核心代码文件与一键复现命令
+### 6.3 新增/修改核心代码文件与一键复现命令
 - [ea.py](file:///e:/课题研究/claude/EEG/aved/ea.py)：CAR 秩安全欧氏对齐 `ea_whitener`、镜像等变白化 `sym_ea_whitener` 与对称通道统计量。
 - [eegnet.py](file:///e:/课题研究/claude/EEG/aved/models/eegnet.py) & [baselines_ext.py](file:///e:/课题研究/claude/EEG/aved/models/baselines_ext.py)：无 Dropout 干净特征提取接口，以及 `ShallowConvNet`、`EEGConformer`（支持 FPD 与 Co-RAPL-Distill1）、`XdawnTSLR`、`BatchedEEGNet`。
 - [train.py](file:///e:/课题研究/claude/EEG/aved/train.py) & [train_red.py](file:///e:/课题研究/claude/EEG/aved/train_red.py)：修复 `DCPM` 初始化日志缺陷、兼容 `RED/FPD` 检查点加载、消除每步 `.item()` GPU 同步阻塞并接入 16 步细粒度 GPU 节流。
-- [run_item1_streaming.py](file:///e:/课题研究/claude/EEG/scripts/run_item1_streaming.py)：补全项 1（无标签字符预算曲线与 96 字符因果在线块流式拼写器）。
-- [run_item2_baselines.py](file:///e:/课题研究/claude/EEG/scripts/run_item2_baselines.py)：补全项 2（原论文忠实设置 `2–70 Hz` 无 CAR `DCPM`、`xDAWN+TSLR`、`ShallowConvNet`、`EEGConformer` 及跨架构 FPD / Co-RAPL-Distill1）。
-- [run_item3_bridge.py](file:///e:/课题研究/claude/EEG/scripts/run_item3_bridge.py) & [run_complete_1to3.py](file:///e:/课题研究/claude/EEG/scripts/run_complete_1to3.py)：补全项 3（跨章双向桥接与 1→3 项断点续跑总控调度）。
-- [make_neuro_and_thesis_figures.py](file:///e:/课题研究/claude/EEG/scripts/make_neuro_and_thesis_figures.py)：补全项 4（4 组出版级多面板可编辑矢量配图与源数据 JSON 导出）。
-- [analyze_verification.py](file:///e:/课题研究/claude/EEG/scripts/analyze_verification.py) & [summarize_results.py](file:///e:/课题研究/claude/EEG/scripts/summarize_results.py)：全量配对 Wilcoxon 检验、10,000 次 Bootstrap 95% CI、字符级 ITR 与总表汇总（输出见 [verification_stats_summary.md](file:///e:/课题研究/claude/EEG/results/verification_stats_summary.md) 与 [summary.md](file:///e:/课题研究/claude/EEG/results/summary.md)）。
+- [run_item1_streaming.py](file:///e:/课题研究/claude/EEG/scripts/run_item1_streaming.py)、[run_item2_baselines.py](file:///e:/课题研究/claude/EEG/scripts/run_item2_baselines.py)、[run_item3_bridge.py](file:///e:/课题研究/claude/EEG/scripts/run_item3_bridge.py) & [run_complete_1to3.py](file:///e:/课题研究/claude/EEG/scripts/run_complete_1to3.py)：补全项 1–3 全套流水线。
+- [run_defense_patches.py](file:///e:/课题研究/claude/EEG/scripts/run_defense_patches.py)、[launch_defense_patches.py](file:///e:/课题研究/claude/EEG/scripts/launch_defense_patches.py) & [run_defense_diagnostics.py](file:///e:/课题研究/claude/EEG/scripts/run_defense_diagnostics.py)：盲审防弹补丁 1–5（TENT/SHOT/单试次 PL、组件消融、60:40/70:30 不平衡与双峰谷值版、收敛在线流式 v2、伪迹审计、复杂度/时延、失败案例分析、全基线字符 ITR 与 Holm/FDR 校正）。
+- [make_neuro_and_thesis_figures.py](file:///e:/课题研究/claude/EEG/scripts/make_neuro_and_thesis_figures.py) & [make_defense_figure.py](file:///e:/课题研究/claude/EEG/scripts/make_defense_figure.py)：5 组出版级双栏可编辑矢量配图。
 
 ```powershell
-# 1. 运行全部单元测试（含外部基线、对称白化、蒸馏梯度与流式零泄漏测试）
+# 1. 运行全部 26 项单元测试（含一维双峰谷值阈值、Holm/FDR、外部基线与对称白化）
 E:\anaconda\envs\torch-gpu\python.exe -m pytest -q tests
 
-# 2. 一键断点续跑/复现补全项 1 -> 2 -> 3（自动维持 RTX 3060 82%-89% 利用率）
-E:\anaconda\envs\torch-gpu\python.exe scripts/run_complete_1to3.py --items 1 2 3 --workers 6 --target-low 82 --target-high 89
-
-# 3. 重新生成全部统计显著性检验总表与 4 组出版级矢量配图
-E:\anaconda\envs\torch-gpu\python.exe scripts/analyze_verification.py
-E:\anaconda\envs\torch-gpu\python.exe scripts/summarize_results.py
-E:\anaconda\envs\torch-gpu\python.exe scripts/make_neuro_and_thesis_figures.py
+# 2. 复现全部防弹补丁 1-3 实验与 4-5 全量诊断/配图
+E:\anaconda\envs\torch-gpu\python.exe scripts/launch_defense_patches.py --workers 6 --target-low 82 --target-high 89
+E:\anaconda\envs\torch-gpu\python.exe scripts/run_defense_diagnostics.py
+E:\anaconda\envs\torch-gpu\python.exe scripts/make_defense_figure.py
 ```

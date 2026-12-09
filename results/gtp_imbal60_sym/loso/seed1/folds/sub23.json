@@ -1,0 +1,16 @@
+{
+  "fold": "sub23",
+  "test_session": null,
+  "accuracy": 0.6916666666666667,
+  "per_subject": {
+    "23": {
+      "accuracy": 0.6916666666666667,
+      "n_test": 1440
+    }
+  },
+  "mode": "sym",
+  "target_ratio": 0.6,
+  "actual_maj_ratio": 0.601,
+  "maj_cls": 1,
+  "n_trials": 1218
+}

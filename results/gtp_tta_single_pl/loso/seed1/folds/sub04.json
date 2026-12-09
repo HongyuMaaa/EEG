@@ -1,0 +1,12 @@
+{
+  "fold": "sub04",
+  "test_session": null,
+  "accuracy": 0.53125,
+  "per_subject": {
+    "4": {
+      "accuracy": 0.53125,
+      "n_test": 1440
+    }
+  },
+  "groups": "singleton"
+}

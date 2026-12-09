@@ -439,4 +439,35 @@ def test_batched_eegnet_matches_independent_experts_and_external_baselines_run()
     assert p1.shape == (16,) and np.all((p1 >= 0.0) & (p1 <= 1.0))
 
 
+def test_defense_bimodal_threshold_and_multiple_testing():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from run_defense_diagnostics import bh_fdr, holm_bonferroni
+    from run_defense_patches import _bimodal_threshold, prior_free_group_score
+
+    # 70:30 class-imbalanced bimodal mixture with +1.5 baseline domain shift
+    rng = np.random.default_rng(7)
+    z0 = rng.normal(-1.0 + 1.5, 0.25, size=30)
+    z1 = rng.normal(+1.0 + 1.5, 0.25, size=70)
+    z = torch.as_tensor(np.concatenate([z0, z1]), dtype=torch.float32)
+    t_val = float(_bimodal_threshold(z).item())
+    # Must recover the true shift +1.5 (unlike median which shifts up into the 70% majority mode!)
+    assert abs(t_val - 1.5) < 0.15
+    assert float(z.median().item()) > 2.0
+
+    # Prior-free routing score must reward consistent group predictions even under 70:30 imbalance & shift
+    g = np.repeat(np.arange(10), 6)
+    s = np.ones(60, dtype=int)
+    lab_g = np.array([0, 0, 0, 1, 1, 1, 1, 1, 1, 1])  # 70:30 imbalanced
+    p_shift = np.where(np.repeat(lab_g, 6) == 1, 0.92, 0.62)  # shifted > 0.5 for BOTH classes!
+    assert prior_free_group_score(p_shift, g, s) > 0.95
+
+    # Holm-Bonferroni & BH-FDR monotonicity and exact analytical values
+    ps = [0.001, 0.04, 0.03, 0.20]
+    hp = holm_bonferroni(ps)
+    fq = bh_fdr(ps)
+    assert abs(hp[0] - 0.004) < 1e-12 and abs(hp[2] - 0.09) < 1e-12 and abs(hp[1] - 0.09) < 1e-12
+    assert abs(fq[0] - 0.004) < 1e-12 and all(fq[i] <= hp[i] + 1e-12 for i in range(4))
+
+
+
 

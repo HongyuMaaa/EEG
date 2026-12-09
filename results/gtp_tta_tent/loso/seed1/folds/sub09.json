@@ -1,0 +1,12 @@
+{
+  "fold": "sub09",
+  "test_session": null,
+  "accuracy": 0.6624737945492662,
+  "per_subject": {
+    "9": {
+      "accuracy": 0.6624737945492662,
+      "n_test": 1431
+    }
+  },
+  "method": "TENT_BN_entropy"
+}
